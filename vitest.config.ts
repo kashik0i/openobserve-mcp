@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  resolve: { alias: { "$schema": new URL("./src/config/schema.ts", import.meta.url).pathname } },
   test: {
     environment: "node",
     globals: false,
