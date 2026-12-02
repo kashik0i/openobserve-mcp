@@ -139,26 +139,29 @@ MIT © [Adarsh BA](https://github.com/adarshba)
 
 ## Extended tools (fork additions)
 
-This fork adds trace-focused tools filling upstream's logs-centric gap.
+This fork extends upstream with multi-plane `streamType` (`logs` | `traces` | `metrics`) support, `rawSql` passthrough on `o2_search_logs` (bypassing automatic `>1h` sampling/rewriting), and full trace, PromQL, alert, cardinality, window-diff, and pipeline/function tools (zero stubs).
 
-### Implemented
+### Implemented tools
 
 | Tool | Purpose |
 |---|---|
-| `o2_get_trace_by_id` | Fetch a full distributed trace by ID with all spans grouped by service |
-| `o2_list_services` | List instrumented services with trace counts, error rates, p50/p95 latency |
-| `o2_list_traces` | List trace summaries filtered by service/status/duration |
-
-### Stubs (not implemented — open an issue to request)
-
-| Tool | Planned purpose |
-|---|---|
-| `o2_top_operations` | Top N operations per service by rate / duration / errors |
-| `o2_recent_errors` | Recent error-status traces grouped by service |
-| `o2_promql_query` | PromQL against metrics streams |
-| `o2_list_alerts` | List configured alerts |
-| `o2_list_alert_history` | Alert firing history |
-| `o2_get_alert` | Single alert by ID |
+| `o2_search_logs` | SQL search with `streamType` (`logs`/`traces`/`metrics`) and `rawSql` passthrough |
+| `o2_batch_query` | Parallel SQL queries with per-query `streamType` |
+| `o2_list_streams` | List streams with optional `streamType` filter |
+| `o2_get_stream_schema` | Cached stream field schema with `streamType` support |
+| `o2_get_trace_by_id` | Distributed trace waterfall (`reference_parent_span_id`, diagnostic tags with cookie/auth redaction, 0-span guard, optional `includeLogs`) |
+| `o2_list_services` | Per-service span/trace counts, error counts/rates (`span_status` + `http_response_status_code`), p50/p95 latency, `env` filter |
+| `o2_list_traces` | Trace summaries via `/traces/latest` (unfiltered) or `GROUP BY trace_id` SQL (service, operation, env, status, minDurationMs) |
+| `o2_recent_errors` | Error traces (`span_status=ERROR`, HTTP `>=500`, optional `include4xx`) grouped by service/operation with sample `trace_id` and span denominator |
+| `o2_top_operations` | Top operations per service ranked by count, p95 latency, or errors |
+| `o2_promql_query` | Instant and range PromQL queries (`/api/{org}/prometheus/api/v1/query[_range]`) |
+| `o2_list_alerts` | List configured v2 alerts (`/api/v2/{org}/alerts`) |
+| `o2_get_alert` | Single v2 alert details by ID (`/api/v2/{org}/alerts/{id}`) |
+| `o2_list_alert_history` | v2 alert firing history (`/api/v2/{org}/alerts/history`) with empty-triggers guard |
+| `o2_stream_values` | Distinct field values and counts (`/{stream}/_values`) across logs/traces/metrics |
+| `o2_compare_windows` | Post-deploy vs baseline trace diff flagging error-rate and p95 latency regressions |
+| `o2_list_pipelines` | List OpenObserve pipelines (`/api/{org}/pipelines`) |
+| `o2_list_functions` | List OpenObserve VRL functions (`/api/{org}/functions`) |
 
 ### Claude Code setup
 

@@ -17,17 +17,13 @@ function decodeCursor(encoded: string): PaginationCursor {
   return JSON.parse(Buffer.from(encoded, "base64").toString("utf-8"));
 }
 
-/**
- * Create a handler that searches logs across instances using an automatically selected strategy.
- * @param pool - Instance pool used to resolve target instances by ID.
- * @param cache - Cache for storing and retrieving `SearchLogsResult` objects.
- * @returns An async handler that accepts a search-logs input and returns aggregated query results.
- */
 export function createSearchLogsHandler(pool: InstancePool, cache: QueryCache<SearchLogsResult>) {
   return async (input: z.infer<typeof SearchLogsInputSchema>): Promise<SearchLogsResult> => {
     const startTime = parseTime(input.startTime);
     const endTime = parseTime(input.endTime);
     const limit = input.limit ?? 100;
+    const streamType = input.streamType ?? "logs";
+    const rawSql = input.rawSql ?? false;
 
     let instanceOffsets: Record<string, number> = {};
     if (input.cursor) {
@@ -40,7 +36,9 @@ export function createSearchLogsHandler(pool: InstancePool, cache: QueryCache<Se
       return { strategy: "raw", results: [], hasMore: false };
     }
 
-    const intent = selectStrategy(input.sql, startTime, endTime);
+    const intent = rawSql
+      ? ({ kind: "passthrough" } as const)
+      : selectStrategy(input.sql, startTime, endTime);
 
     const cacheKey = !input.bypassCache
       ? cache.generateKey({
@@ -48,6 +46,8 @@ export function createSearchLogsHandler(pool: InstancePool, cache: QueryCache<Se
           sql: input.sql,
           startTime,
           endTime,
+          streamType,
+          rawSql,
           limit,
           offsets: instanceOffsets,
           strategy: intent.kind,
@@ -64,12 +64,22 @@ export function createSearchLogsHandler(pool: InstancePool, cache: QueryCache<Se
 
       switch (intent.kind) {
         case "aggregate":
-          return runAggregateStrategy(inst, input.sql, startTime, endTime, intent.granularity);
+          return runAggregateStrategy(inst, input.sql, startTime, endTime, intent.granularity, streamType);
         case "sample":
-          return runSampleStrategy(inst, input.sql, startTime, endTime, intent.strategy);
+          return runSampleStrategy(inst, input.sql, startTime, endTime, intent.strategy, streamType);
         case "raw":
         case "passthrough":
-          return runRawStrategy(inst, input.sql, startTime, endTime, from, limit, input.trackTotalHits ?? false);
+          return runRawStrategy(
+            inst,
+            input.sql,
+            startTime,
+            endTime,
+            from,
+            limit,
+            input.trackTotalHits ?? false,
+            streamType,
+            rawSql,
+          );
       }
     });
 

@@ -1,4 +1,7 @@
-/** Parameters for a log search query including SQL, time range, and pagination. */
+/** OpenObserve stream plane: logs, traces, or metrics. */
+export type StreamType = "logs" | "traces" | "metrics";
+
+/** Parameters for a search query including SQL, stream type, time range, and pagination. */
 export type LogQuery = {
   sql: string;
   startTime: number;
@@ -6,6 +9,7 @@ export type LogQuery = {
   from?: number;
   size?: number;
   trackTotalHits?: boolean;
+  streamType?: StreamType;
 };
 
 /** Raw query response from an OpenObserve search endpoint. */
@@ -24,7 +28,7 @@ export type StreamFieldInfo = {
   type: string;
 };
 
-/** Metadata and statistics for a single log stream. */
+/** Metadata and statistics for a single stream. */
 export type StreamInfo = {
   name: string;
   streamType: string;
@@ -33,6 +37,17 @@ export type StreamInfo = {
     docNum: number;
     storageSize: number;
   };
+};
+
+/** Distinct field values and counts returned by `/_values`. */
+export type FieldValueCount = {
+  value: string;
+  count: number;
+};
+
+export type StreamFieldValues = {
+  field: string;
+  values: FieldValueCount[];
 };
 
 /** Opaque pagination cursor encoding per-instance offsets and page size. */
