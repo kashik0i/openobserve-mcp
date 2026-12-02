@@ -46,7 +46,12 @@ async function executeQuery(
 ): Promise<BatchQueryResult> {
   const instance = pool.getById(query.instanceId);
   if (!instance) {
-    return { index, instanceId: query.instanceId, success: false, error: `Instance ${query.instanceId} not found` };
+    return {
+      index,
+      instanceId: query.instanceId,
+      success: false,
+      error: `Instance ${query.instanceId} not found`,
+    };
   }
 
   try {
@@ -55,6 +60,7 @@ async function executeQuery(
       startTime: parseTime(query.startTime),
       endTime: parseTime(query.endTime),
       size: query.limit,
+      streamType: query.streamType ?? "logs",
     });
     return { index, instanceId: query.instanceId, success: true, data };
   } catch (err) {
@@ -62,16 +68,12 @@ async function executeQuery(
   }
 }
 
-/**
- * Create a handler that executes multiple log queries in parallel with concurrency limiting.
- * @param pool - Instance pool used to resolve query targets by ID.
- * @param config - Batching configuration controlling maximum concurrent queries.
- * @returns An async handler that accepts a batch query input and returns all results.
- */
 export function createBatchQueryHandler(pool: InstancePool, config: BatchingConfig) {
   const acquire = makeSemaphore(config.maxConcurrent);
 
-  return async (input: z.infer<typeof BatchQueryInputSchema>): Promise<{ results: BatchQueryResult[] }> => {
+  return async (
+    input: z.infer<typeof BatchQueryInputSchema>,
+  ): Promise<{ results: BatchQueryResult[] }> => {
     const promises = input.queries.map((query, index) =>
       acquire(() => executeQuery(pool, query, index)),
     );

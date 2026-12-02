@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const StreamTypeSchema = z.enum(["logs", "traces", "metrics"]);
+
 export const QueryResponseSchema = z.object({
   took: z.number().default(0),
   hits: z.array(z.record(z.unknown())).default([]),
@@ -27,6 +29,25 @@ export const StreamsResponseSchema = z.object({
 
 export const StreamSchemaResponseSchema = z.object({
   schema: z.array(z.object({ name: z.string(), type: z.string() })).default([]),
+});
+
+export const StreamValuesResponseSchema = z.object({
+  took: z.number().default(0),
+  hits: z
+    .array(
+      z.object({
+        field: z.string(),
+        values: z
+          .array(
+            z.object({
+              zo_sql_key: z.union([z.string(), z.number(), z.boolean(), z.null()]),
+              zo_sql_num: z.number(),
+            }),
+          )
+          .default([]),
+      }),
+    )
+    .default([]),
 });
 
 export const AuthConfigSchema = z.object({
@@ -77,8 +98,28 @@ export const SearchLogsInputSchema = z.object({
   sql: z.string().describe("SQL query to execute"),
   startTime: z.string().describe("Start time (ISO 8601 or Unix ms)"),
   endTime: z.string().describe("End time (ISO 8601 or Unix ms)"),
-  limit: z.number().optional().default(100).describe("Results per instance (applies to raw strategy only)"),
-  trackTotalHits: z.boolean().optional().default(false).describe("Compute exact total hit count; slower on large streams"),
+  streamType: StreamTypeSchema.optional()
+    .default("logs")
+    .describe("Stream plane: logs (default), traces, or metrics"),
+  rawSql: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "Execute exact SQL without automatic >1h reservoir sampling or histogram rewriting (caps at limit, up to 1000)",
+    ),
+  limit: z
+    .number()
+    .min(1)
+    .max(1000)
+    .optional()
+    .default(100)
+    .describe("Results per instance (applies to raw/passthrough/rawSql strategies)"),
+  trackTotalHits: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("Compute exact total hit count; slower on large streams"),
   cursor: z.string().optional().describe("Pagination cursor from previous response"),
   bypassCache: z.boolean().optional().default(false).describe("Skip cache lookup"),
 });
@@ -91,7 +132,10 @@ export const BatchQueryInputSchema = z.object({
         sql: z.string(),
         startTime: z.string(),
         endTime: z.string(),
-        limit: z.number().optional().default(100),
+        streamType: StreamTypeSchema.optional()
+          .default("logs")
+          .describe("Stream plane: logs (default), traces, or metrics"),
+        limit: z.number().min(1).max(1000).optional().default(100),
       }),
     )
     .min(1)
@@ -110,6 +154,9 @@ export const GetStreamSchemaInputSchema = z.object({
   streams: z
     .union([z.string(), z.array(z.string()).min(1)])
     .describe("Stream name or array of stream names to get schemas for"),
+  streamType: StreamTypeSchema.optional().describe(
+    "Stream plane: logs, traces, or metrics (defaults to logs on OpenObserve when omitted)",
+  ),
 });
 
 export const ListInstancesInputSchema = z.object({
@@ -122,4 +169,7 @@ export const ListInstancesInputSchema = z.object({
 
 export const ListStreamsInputSchema = z.object({
   instances: z.array(z.string()).min(1).describe("Instance IDs to query"),
+  streamType: StreamTypeSchema.optional().describe(
+    "Optional stream plane filter: logs, traces, or metrics",
+  ),
 });

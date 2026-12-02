@@ -8,10 +8,13 @@ export type {
 } from "./config.js";
 
 export type {
+  StreamType,
   LogQuery,
   QueryResult,
   StreamFieldInfo,
   StreamInfo,
+  FieldValueCount,
+  StreamFieldValues,
   PaginationCursor,
   Granularity,
   SampleStrategy,

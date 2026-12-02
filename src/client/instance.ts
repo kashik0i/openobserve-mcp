@@ -1,9 +1,55 @@
-import type { ResolvedInstance } from "$types";
-import { QueryResponseSchema, StreamSchemaResponseSchema, StreamsResponseSchema } from "$schema";
-import type { LogQuery, QueryResult, StreamFieldInfo, StreamInfo } from "$types";
+import type {
+  LogQuery,
+  QueryResult,
+  ResolvedInstance,
+  StreamFieldInfo,
+  StreamFieldValues,
+  StreamInfo,
+  StreamType,
+} from "$types";
+import {
+  QueryResponseSchema,
+  StreamSchemaResponseSchema,
+  StreamsResponseSchema,
+  StreamValuesResponseSchema,
+} from "$schema";
+
+export interface LatestTraceHit {
+  trace_id: string;
+  start_time: number;
+  end_time: number;
+  duration: number;
+  spans?: number[];
+  first_event?: {
+    service_name?: string;
+    operation_name?: string;
+    span_status?: string;
+    duration?: number;
+    start_time?: number;
+    end_time?: number;
+  };
+  service_name?: Array<{ service_name?: string; count?: number; duration?: number }>;
+}
+
+export interface PromqlResponse {
+  status: string;
+  data?: {
+    resultType?: string;
+    result?: unknown[];
+  };
+  errorType?: string;
+  error?: string;
+}
+
+export interface AlertHistoryResponse {
+  hits: Record<string, unknown>[];
+  total: number;
+  note?: string;
+}
 
 /**
- * HTTP client for a single OpenObserve instance, exposing log query and stream operations.
+ * HTTP client for a single OpenObserve instance, exposing log, trace, metrics, alert, pipeline,
+ * and schema operations.
  */
 export class O2Instance {
   readonly id: string;
@@ -15,10 +61,6 @@ export class O2Instance {
   private readonly defaultOrg: string;
   private readonly defaultTimeout: number;
 
-  /**
-   * Construct an O2Instance from a resolved instance configuration.
-   * @param config - Resolved instance settings including URL, auth token, and defaults.
-   */
   constructor(config: ResolvedInstance) {
     this.id = config.id;
     this.name = config.name;
@@ -31,14 +73,11 @@ export class O2Instance {
   }
 
   /**
-   * Execute a SQL log query against the instance search endpoint.
-   * @param query - Query parameters including SQL, time range, pagination, and flags.
-   * @param org - Organisation slug; falls back to the instance default when omitted.
-   * @returns Parsed query result with hits, totals, and timing.
-   * @throws When the HTTP response is not OK.
+   * Execute a SQL query against the instance search endpoint (`logs`, `traces`, or `metrics`).
    */
   async queryLogs(query: LogQuery, org?: string): Promise<QueryResult> {
-    const endpoint = `${this.url}/api/${org ?? this.defaultOrg}/_search`;
+    const typeQuery = query.streamType ? `?type=${encodeURIComponent(query.streamType)}` : "";
+    const endpoint = `${this.url}/api/${org ?? this.defaultOrg}/_search${typeQuery}`;
 
     const body = {
       query: {
@@ -78,13 +117,11 @@ export class O2Instance {
   }
 
   /**
-   * List all streams available in the given organisation.
-   * @param org - Organisation slug; falls back to the instance default when omitted.
-   * @returns Array of stream metadata including name, type, and storage statistics.
-   * @throws When the HTTP response is not OK.
+   * List streams available in the given organisation, optionally filtered by stream type.
    */
-  async listStreams(org?: string): Promise<StreamInfo[]> {
-    const endpoint = `${this.url}/api/${org ?? this.defaultOrg}/streams`;
+  async listStreams(org?: string, streamType?: StreamType): Promise<StreamInfo[]> {
+    const typeQuery = streamType ? `?type=${encodeURIComponent(streamType)}` : "";
+    const endpoint = `${this.url}/api/${org ?? this.defaultOrg}/streams${typeQuery}`;
 
     const response = await fetch(endpoint, {
       method: "GET",
@@ -112,14 +149,15 @@ export class O2Instance {
   }
 
   /**
-   * Fetch the field schema for a named stream.
-   * @param stream - Stream name whose schema to retrieve.
-   * @param org - Organisation slug; falls back to the instance default when omitted.
-   * @returns Array of field descriptors with name and type.
-   * @throws When the HTTP response is not OK.
+   * Fetch the field schema for a named stream (optionally specifying `logs`, `traces`, or `metrics`).
    */
-  async getStreamSchema(stream: string, org?: string): Promise<StreamFieldInfo[]> {
-    const endpoint = `${this.url}/api/${org ?? this.defaultOrg}/streams/${encodeURIComponent(stream)}/schema`;
+  async getStreamSchema(
+    stream: string,
+    org?: string,
+    streamType?: StreamType,
+  ): Promise<StreamFieldInfo[]> {
+    const typeQuery = streamType ? `?type=${encodeURIComponent(streamType)}` : "";
+    const endpoint = `${this.url}/api/${org ?? this.defaultOrg}/streams/${encodeURIComponent(stream)}/schema${typeQuery}`;
 
     const response = await fetch(endpoint, {
       method: "GET",
@@ -139,15 +177,63 @@ export class O2Instance {
   }
 
   /**
-   * Fetch log records surrounding a specific timestamp in a stream.
-   * @param stream - Stream name to query.
-   * @param timestampMs - Anchor timestamp in milliseconds.
-   * @param size - Total number of records to return around the anchor.
-   * @param org - Organisation slug; falls back to the instance default when omitted.
-   * @returns Query result containing the surrounding log records.
-   * @throws When the HTTP response is not OK.
+   * Fetch distinct field values and counts via `GET /api/{org}/{stream}/_values`.
    */
-  async getLogsAround(stream: string, timestampMs: number, size: number, org?: string): Promise<QueryResult> {
+  async getStreamValues(params: {
+    stream: string;
+    fields: string[];
+    startTime: number;
+    endTime: number;
+    streamType?: StreamType;
+    size?: number;
+    org?: string;
+  }): Promise<{ took: number; fields: StreamFieldValues[] }> {
+    const endpoint = `${this.url}/api/${params.org ?? this.defaultOrg}/${encodeURIComponent(params.stream)}/_values`;
+    const qs = new URLSearchParams({
+      fields: params.fields.join(","),
+      start_time: String(this.toMicros(params.startTime)),
+      end_time: String(this.toMicros(params.endTime)),
+      size: String(params.size ?? 25),
+    });
+    if (params.streamType) {
+      qs.set("type", params.streamType);
+    }
+
+    const response = await fetch(`${endpoint}?${qs}`, {
+      method: "GET",
+      headers: {
+        Authorization: `Basic ${this.authToken}`,
+      },
+      signal: AbortSignal.timeout(this.defaultTimeout),
+    });
+
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(`HTTP ${response.status}: ${text}`);
+    }
+
+    const parsed = StreamValuesResponseSchema.parse(await response.json());
+    return {
+      took: parsed.took,
+      fields: parsed.hits.map((h) => ({
+        field: h.field,
+        values: h.values.map((v) => ({
+          value: v.zo_sql_key === null ? "" : String(v.zo_sql_key),
+          count: v.zo_sql_num,
+        })),
+      })),
+    };
+  }
+
+  /**
+   * Fetch log records surrounding a specific timestamp in a stream.
+   */
+  async getLogsAround(
+    stream: string,
+    timestampMs: number,
+    size: number,
+    org?: string,
+  ): Promise<QueryResult> {
     const endpoint = `${this.url}/api/${org ?? this.defaultOrg}/${encodeURIComponent(stream)}/_around`;
     const params = new URLSearchParams({
       key: String(this.toMicros(timestampMs)),
@@ -180,29 +266,34 @@ export class O2Instance {
 
   /**
    * Return the field names available in a stream, or an empty array on error.
-   * @param stream - Stream name to inspect.
-   * @param org - Organisation slug; falls back to the instance default when omitted.
-   * @returns Array of field name strings; empty when the schema cannot be retrieved.
    */
-  async getStreamFields(stream: string, org?: string): Promise<string[]> {
+  async getStreamFields(stream: string, org?: string, streamType?: StreamType): Promise<string[]> {
     try {
-      const schema = await this.getStreamSchema(stream, org);
+      const schema = await this.getStreamSchema(stream, org, streamType);
       return schema.map((f) => f.name);
     } catch {
       return [];
     }
   }
 
-
-  async queryTraces(sql: string, startMs: number, endMs: number, org?: string): Promise<{ hits: unknown[] }> {
-    const endpoint = `${this.url}/api/${org ?? this.defaultOrg}/_search?type=traces`;
+  /**
+   * Execute a SQL query against the traces plane (`?type=traces`).
+   */
+  async queryTraces(
+    sql: string,
+    startMs: number,
+    endMs: number,
+    orgOrOptions?: string | { org?: string; size?: number; from?: number },
+  ): Promise<{ hits: Record<string, unknown>[]; total: number; took: number }> {
+    const opts = typeof orgOrOptions === "string" ? { org: orgOrOptions } : (orgOrOptions ?? {});
+    const endpoint = `${this.url}/api/${opts.org ?? this.defaultOrg}/_search?type=traces`;
     const body = {
       query: {
         sql,
         start_time: this.toMicros(startMs),
         end_time: this.toMicros(endMs),
-        from: 0,
-        size: 500,
+        from: opts.from ?? 0,
+        size: opts.size ?? 500,
       },
     };
     const response = await fetch(endpoint, {
@@ -212,14 +303,189 @@ export class O2Instance {
       signal: AbortSignal.timeout(this.defaultTimeout),
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
-    const json = (await response.json()) as { hits?: unknown[] };
-    return { hits: json.hits ?? [] };
+    const parsed = QueryResponseSchema.parse(await response.json());
+    return { hits: parsed.hits, total: parsed.total, took: parsed.took };
   }
 
   /**
-   * Perform a liveness check against the instance health endpoint.
-   * @returns `true` when the instance responds with an OK status, `false` otherwise.
+   * Fetch recent trace summaries via OpenObserve's native `GET /api/{org}/{stream}/traces/latest`.
    */
+  async getLatestTraces(params: {
+    stream?: string;
+    startTime: number;
+    endTime: number;
+    size?: number;
+    from?: number;
+    org?: string;
+  }): Promise<{ hits: LatestTraceHit[]; total: number; took: number }> {
+    const stream = params.stream ?? "default";
+    const endpoint = `${this.url}/api/${params.org ?? this.defaultOrg}/${encodeURIComponent(stream)}/traces/latest`;
+    const qs = new URLSearchParams({
+      start_time: String(this.toMicros(params.startTime)),
+      end_time: String(this.toMicros(params.endTime)),
+      size: String(params.size ?? 50),
+      from: String(params.from ?? 0),
+    });
+    const response = await fetch(`${endpoint}?${qs}`, {
+      method: "GET",
+      headers: { Authorization: `Basic ${this.authToken}` },
+      signal: AbortSignal.timeout(this.defaultTimeout),
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(`HTTP ${response.status}: ${text}`);
+    }
+    const json = (await response.json()) as {
+      hits?: LatestTraceHit[];
+      total?: number;
+      took?: number;
+    };
+    return {
+      hits: Array.isArray(json.hits) ? json.hits : [],
+      total: typeof json.total === "number" ? json.total : 0,
+      took: typeof json.took === "number" ? json.took : 0,
+    };
+  }
+
+  /**
+   * Run an instant or range PromQL query via OpenObserve's Prometheus-compatible HTTP API.
+   */
+  async promqlQuery(params: {
+    query: string;
+    timeSec?: number;
+    startSec?: number;
+    endSec?: number;
+    step?: string | number;
+    org?: string;
+  }): Promise<PromqlResponse> {
+    const org = params.org ?? this.defaultOrg;
+    const isRange = params.startSec !== undefined && params.endSec !== undefined;
+    const action = isRange ? "query_range" : "query";
+    const endpoint = `${this.url}/api/${org}/prometheus/api/v1/${action}`;
+    const qs = new URLSearchParams({ query: params.query });
+    if (isRange) {
+      qs.set("start", String(params.startSec));
+      qs.set("end", String(params.endSec));
+      qs.set("step", String(params.step ?? "60s"));
+    } else if (params.timeSec !== undefined) {
+      qs.set("time", String(params.timeSec));
+    }
+
+    const response = await fetch(`${endpoint}?${qs}`, {
+      method: "GET",
+      headers: { Authorization: `Basic ${this.authToken}` },
+      signal: AbortSignal.timeout(this.defaultTimeout),
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(`HTTP ${response.status}: ${text}`);
+    }
+    return (await response.json()) as PromqlResponse;
+  }
+
+  /** List configured v2 alerts in the organisation (`GET /api/v2/{org}/alerts`). */
+  async listAlerts(org?: string): Promise<Record<string, unknown>[]> {
+    const endpoint = `${this.url}/api/v2/${org ?? this.defaultOrg}/alerts`;
+    const response = await fetch(endpoint, {
+      method: "GET",
+      headers: { Authorization: `Basic ${this.authToken}` },
+      signal: AbortSignal.timeout(this.defaultTimeout),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+    const json = (await response.json()) as { list?: Record<string, unknown>[] };
+    return Array.isArray(json.list) ? json.list : [];
+  }
+
+  /** Fetch details for a single alert by ID (`GET /api/v2/{org}/alerts/{id}`). */
+  async getAlert(alertId: string, org?: string): Promise<Record<string, unknown>> {
+    const endpoint = `${this.url}/api/v2/${org ?? this.defaultOrg}/alerts/${encodeURIComponent(alertId)}`;
+    const response = await fetch(endpoint, {
+      method: "GET",
+      headers: { Authorization: `Basic ${this.authToken}` },
+      signal: AbortSignal.timeout(this.defaultTimeout),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+    return (await response.json()) as Record<string, unknown>;
+  }
+
+  /**
+   * Fetch alert firing history (`GET /api/v2/{org}/alerts/history`).
+   * Gracefully returns empty history when OpenObserve has not yet initialized its `triggers` stream.
+   */
+  async listAlertHistory(params: {
+    startTime: number;
+    endTime: number;
+    alertName?: string;
+    size?: number;
+    from?: number;
+    org?: string;
+  }): Promise<AlertHistoryResponse> {
+    const endpoint = `${this.url}/api/v2/${params.org ?? this.defaultOrg}/alerts/history`;
+    const qs = new URLSearchParams({
+      start_time: String(this.toMicros(params.startTime)),
+      end_time: String(this.toMicros(params.endTime)),
+      from: String(params.from ?? 0),
+      size: String(params.size ?? 50),
+    });
+    if (params.alertName) {
+      qs.set("alert_name", params.alertName);
+    }
+    const response = await fetch(`${endpoint}?${qs}`, {
+      method: "GET",
+      headers: { Authorization: `Basic ${this.authToken}` },
+      signal: AbortSignal.timeout(this.defaultTimeout),
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      if (text.includes("Search stream not found") && text.includes("triggers")) {
+        return {
+          hits: [],
+          total: 0,
+          note: "No alert history recorded yet (OpenObserve triggers stream has not been initialized).",
+        };
+      }
+      throw new Error(`HTTP ${response.status}: ${text}`);
+    }
+    const json = (await response.json()) as {
+      hits?: Record<string, unknown>[];
+      list?: Record<string, unknown>[];
+      total?: number;
+    };
+    const hits = Array.isArray(json.hits)
+      ? json.hits
+      : Array.isArray(json.list)
+        ? json.list
+        : [];
+    return { hits, total: typeof json.total === "number" ? json.total : hits.length };
+  }
+
+  /** List ingest/query pipelines (`GET /api/{org}/pipelines`). */
+  async listPipelines(org?: string): Promise<Record<string, unknown>[]> {
+    const endpoint = `${this.url}/api/${org ?? this.defaultOrg}/pipelines`;
+    const response = await fetch(endpoint, {
+      method: "GET",
+      headers: { Authorization: `Basic ${this.authToken}` },
+      signal: AbortSignal.timeout(this.defaultTimeout),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+    const json = (await response.json()) as { list?: Record<string, unknown>[] };
+    return Array.isArray(json.list) ? json.list : [];
+  }
+
+  /** List VRL transform functions (`GET /api/{org}/functions`). */
+  async listFunctions(org?: string): Promise<Record<string, unknown>[]> {
+    const endpoint = `${this.url}/api/${org ?? this.defaultOrg}/functions`;
+    const response = await fetch(endpoint, {
+      method: "GET",
+      headers: { Authorization: `Basic ${this.authToken}` },
+      signal: AbortSignal.timeout(this.defaultTimeout),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+    const json = (await response.json()) as { list?: Record<string, unknown>[] };
+    return Array.isArray(json.list) ? json.list : [];
+  }
+
+  /** Perform a liveness check against the instance health endpoint. */
   async healthCheck(): Promise<boolean> {
     try {
       const endpoint = `${this.url}/healthz`;

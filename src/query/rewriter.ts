@@ -1,5 +1,5 @@
 import type { O2Instance } from "../client/instance.js";
-import type { Granularity } from "$types";
+import type { Granularity, StreamType } from "$types";
 import { ERROR_LEVEL_RE } from "./analyzer.js";
 
 const FROM_RE = /\bfrom\b/i;
@@ -11,20 +11,12 @@ const FROM_TABLE_RE = /\bfrom\s+[`"]?(\w+)[`"]?/i;
 
 const LEVEL_FIELD_CANDIDATES = ["level", "severity", "log_level"];
 
-/**
- * Rewrite a raw SQL query into a time-bucketed aggregate query.
- * @param sql - Original SQL string to rewrite; must contain a FROM clause.
- * @param granularity - Bucket size for the histogram: `"hour"` or `"day"`.
- * @param instance - O2Instance used to resolve level field names when not present in the SQL.
- * @param org - Organisation slug forwarded to field-schema lookups; falls back to instance default.
- * @returns Rewritten SQL string with histogram, COUNT, and error_count columns.
- * @throws When the input SQL contains no FROM clause.
- */
 export async function rewriteToAggregate(
   sql: string,
   granularity: Granularity,
   instance: O2Instance,
   org?: string,
+  streamType?: StreamType,
 ): Promise<string> {
   const interval = granularity === "day" ? "1 day" : "1 hour";
 
@@ -33,7 +25,7 @@ export async function rewriteToAggregate(
 
   const fromClause = extractFromClause(sql, fromIdx);
   const whereClause = extractWhereClause(sql);
-  const errorExpr = await buildErrorCountExpr(sql, instance, org);
+  const errorExpr = await buildErrorCountExpr(sql, instance, org, streamType);
 
   const parts = [
     `SELECT histogram(_timestamp, '${interval}') AS ts,`,
@@ -81,6 +73,7 @@ async function buildErrorCountExpr(
   sql: string,
   instance: O2Instance,
   org?: string,
+  streamType?: StreamType,
 ): Promise<string> {
   const m = sql.match(ERROR_LEVEL_RE);
   if (m) {
@@ -89,7 +82,13 @@ async function buildErrorCountExpr(
 
   const stream = extractStreamName(sql);
   if (stream) {
-    const fields = await instance.getStreamFields(stream, org);
+    const fields = await instance.getStreamFields(stream, org, streamType);
+    if (streamType === "traces") {
+      if (fields.includes("span_status")) {
+        return `COUNT(CASE WHEN span_status = 'ERROR' OR span_status = 'error' THEN 1 END)`;
+      }
+      return `0`;
+    }
     const levelField = LEVEL_FIELD_CANDIDATES.find((f) => fields.includes(f));
     if (levelField) {
       return `COUNT(CASE WHEN ${levelField} = 'error' OR ${levelField} = 'ERROR' THEN 1 END)`;
